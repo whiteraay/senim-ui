@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ADAL AI District Market Price Entry",
+  "type": "object",
+  "required": [
+    "district_id",
+    "month",
+    "median_kzt_m2"
+  ],
+  "properties": {
+    "district_id": { "type": "string" },
+    "month": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}$" },
+    "median_kzt_m2": { "type": ["number", "null"] },
+    "observation_window": { "type": "string" },
+    "n_observations": { "type": ["integer", "null"] },
+    "source_url": { "type": "string" },
+    "notes": { "type": "string" }
+  }
+}

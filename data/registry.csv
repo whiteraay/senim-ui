@@ -1,0 +1,16 @@
+complex_id,name,address,district_id,building,developer,developer_bin,developer_aliases,construction_status,basis_status,valid_from,valid_to,source_ref,source_name,source_url,access_date,document_ref
+DEMO-C1,ЖК Демо,1 мкр,D01,1,ТОО Демо Строй,100100100100,Demo,building,confirmed_absent,2026-11-01,,DEMO-R1,Brief Appendix A,https://gov.kz,2026-11-28,DEMO-DOC-1
+SYN-ALT-1,ЖК Алтын Сарай,33 мкр,D01,1,ТОО Алтын Сарай,100100100101,Altyn Saray,building,permit,2026-01-01,,SYN-ALT-1-REF,Synthetic Registry,https://gov.kz,2026-11-28,DOC-ALT-1
+SYN-ALT-2,ЖК Алтын Сарай,33 мкр,D01,2,ТОО Алтын Сарай,100100100102,Altyn Saray,building,guarantee,2026-01-01,,SYN-ALT-2-REF,Synthetic Registry,https://gov.kz,2026-11-28,DOC-ALT-2
+SYN-ALT-3,ЖК Алтын Сарай,33 мкр,D01,3,ТОО Алтын Сарай,100100100103,Altyn Saray,building,unknown,2026-01-01,2026-07-01,SYN-ALT-3-EARLY,Synthetic Registry,https://gov.kz,2026-11-28,
+SYN-ALT-3,ЖК Алтын Сарай,33 мкр,D01,3,ТОО Алтын Сарай,100100100103,Altyn Saray,building,confirmed_absent,2026-07-01,,SYN-ALT-3-LATE,Synthetic Registry,https://gov.kz,2026-11-28,DOC-ALT-3-ABS
+SYN-KAS-1,ЖК Каспий Парк,35 мкр,D01,1,ТОО Каспий Парк,100100100104,Caspian Park,building,permit,2026-01-01,,SYN-KAS-1-REF,Synthetic Registry,https://gov.kz,2026-11-28,DOC-KAS-1
+SYN-NUR-1,ЖК Нур Плаза,36 мкр,D02,1,ТОО Нур Плаза,100100100105,Nur Plaza,building,confirmed_absent,2026-02-01,,SYN-NUR-1-REF,Synthetic Registry,https://gov.kz,2026-11-28,DOC-NUR-1-ABS
+SYN-NUR-2,ЖК Нур Плаза,36 мкр,D02,2,ТОО Нур Плаза,100100100106,Nur Plaza,building,permit,2026-01-01,2026-04-01,SYN-NUR-2-BEFORE,Synthetic Registry,https://gov.kz,2026-11-28,DOC-NUR-2-A
+SYN-NUR-2,ЖК Нур Плаза,36 мкр,D02,2,ТОО Нур Плаза,100100100106,Nur Plaza,completed,permit,2026-04-01,,SYN-NUR-2-AFTER,Synthetic Registry,https://gov.kz,2026-11-28,DOC-NUR-2-B
+SYN-MAR-1,ЖК Маржан Тауэрс,39 мкр,D04,1,ТОО Маржан Девелопмент,100100100107,Marzhan Towers|Marzhan Development|Маржан Девелопмент,building,permit,2026-01-01,,SYN-MAR-1-REF,Synthetic Registry,https://gov.kz,2026-11-28,DOC-MAR-1
+SYN-TUR-1,ЖК Тұран Хайтс,34 мкр,D02,1,ТОО Туран Хайтс,100100100108,Turan Heights|Туран Хайтс,building,confirmed_absent,2026-01-01,,SYN-TUR-1-REF,Synthetic Registry,https://gov.kz,2026-11-28,DOC-TUR-1-ABS
+SYN-SARY-1,ЖК Сары Арка,37 мкр,D03,1,ТОО Сары Арка,100100100109,Sary Arka,completed,permit,2026-01-01,,SYN-SARY-1-REF,Synthetic Registry,https://gov.kz,2026-11-28,DOC-SARY-1-ACT
+SYN-ARU-1,ЖК Аруана Сити,38 мкр,D03,1,ТОО Аруана Сити,100100100110,Aruana City,problem,unknown,2026-01-01,,SYN-ARU-1-REF,Synthetic Registry,https://gov.kz,2026-11-28,
+AKT-MANHATTAN,ЖК Manhattan,41 мкр,D05,1,ТОО КУРЫЛЫСШЫ 7,100100100111,K7 Group|КУРЫЛЫСШЫ 7|Манхэттен,unknown,unknown,2026-01-01,,AKT-MAN-REF,Mangystau Registry,https://gov.kz,2026-11-28,
+AKT-AVENUEPARK,ЖК Avenue Park,40 мкр,D06,1,ТОО БС Строй,100100100112,BS Holding|БС Строй,unknown,unknown,2026-01-01,,AKT-AVE-REF,Mangystau Registry,https://gov.kz,2026-11-28,
