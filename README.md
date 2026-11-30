@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # ADAL AI — Know Before You Buy
 
 Evidence-first decision-support system for evaluating residential new-build real estate advertisements in Russian (`ru`), Kazakh (`kk`), and mixed Kazakh/Russian (`mixed`) text.
@@ -24,3 +25,7 @@ PYTHONPATH=. PYTHON=python3 make run
 
 - 189 group-disjoint listings (`105` train, `84` validation) across `ru`, `kk`, and `mixed` texts (`synthetic`, `human_variation`, and `real_anonymized` sources).
 - Registry and price files include synthetic/calibration rows for deterministic verification and documented follow-ups in `data/REGISTRY_TODO.md` prior to live official deployment.
+=======
+# hack-31e69c1f-ugo
+Hackathon team repository for Ugo
+>>>>>>> d466671f91ccc4f4d9a60010a2b9ea079300627c
