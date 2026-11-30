@@ -1,24 +1,40 @@
+"""Evidence view model: inline highlight segments and ordered evidence items."""
 from typing import Any, Dict, List
-import streamlit as st
 
 
-def render_evidence_list(evidence: List[Dict[str, Any]], source_text: str = "") -> None:
-    if not evidence:
-        st.info("No supporting evidence items recorded.")
-        return
+def build_highlight_segments(source_text: str, evidence: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Split raw ad text into segments; matched quotes carry the triggering flag.
 
-    for idx, item in enumerate(evidence, start=1):
-        flag = item.get("flag", "unknown")
-        ev_type = item.get("type", "record")
-        with st.expander(f"{idx}. [{flag}] — {ev_type}", expanded=(idx == 1)):
-            if ev_type == "text" and item.get("quote"):
-                quote = item["quote"]
-                st.markdown(f"**Exact Quote:** `{quote}`")
-                if source_text and quote in source_text:
-                    highlighted = source_text.replace(
-                        quote,
-                        f"<mark style='background:#fef08a;padding:1px 3px;'>{quote}</mark>",
-                        1,
-                    )
-                    st.markdown(highlighted, unsafe_allow_html=True)
-            st.json(item)
+    Segments are plain text (the frontend must render them as text, never HTML).
+    """
+    spans = []
+    for item in evidence or []:
+        quote = item.get("quote")
+        if item.get("type") != "text" or not quote:
+            continue
+        start = item.get("start")
+        end = item.get("end")
+        if not (isinstance(start, int) and isinstance(end, int) and source_text[start:end] == quote):
+            start = source_text.find(quote)
+            end = start + len(quote) if start >= 0 else -1
+        if start is None or start < 0:
+            continue
+        spans.append((start, end, item.get("flag", "")))
+    spans.sort()
+
+    segments: List[Dict[str, Any]] = []
+    cursor = 0
+    for start, end, flag in spans:
+        if start < cursor:  # overlapping span: skip, already highlighted
+            continue
+        if start > cursor:
+            segments.append({"text": source_text[cursor:start], "flag": None})
+        segments.append({"text": source_text[start:end], "flag": flag})
+        cursor = end
+    if cursor < len(source_text):
+        segments.append({"text": source_text[cursor:], "flag": None})
+    return segments
+
+
+def build_evidence_items(evidence: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [{"index": i, **item} for i, item in enumerate(evidence or [], start=1)]

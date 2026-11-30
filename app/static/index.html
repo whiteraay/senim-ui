@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ADAL AI — Know Before You Buy</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Anton&family=Inter:wght@400;500&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles/theme.css" />
+</head>
+<body>
+  <div class="disclaimer" role="note">
+    <span class="dot"></span>
+    <p id="disclaimer">Decision-support only, not legal advice; a <b>green</b> outcome does not guarantee safety.</p>
+  </div>
+
+  <header class="masthead">
+    <div class="masthead-top">
+      <span class="meta">Evidence-first real-estate risk review · RU / KK</span>
+      <div class="controls">
+        <div class="pills" id="lang" role="group" aria-label="Language">
+          <button data-v="Auto" aria-pressed="true">Auto</button>
+          <button data-v="RU" aria-pressed="false">RU</button>
+          <button data-v="KK" aria-pressed="false">KK</button>
+        </div>
+      </div>
+    </div>
+    <h1 class="title">ADAL AI —<br /><em>Know before you buy</em></h1>
+    <p class="subtitle">A quiet second opinion on new-build advertisements. Paste the listing; we show what it says, what the registry says, and where they disagree.</p>
+    <nav class="nav" role="tablist" id="nav">
+      <button role="tab" data-view="buyer" aria-selected="true"><span class="n">01</span>Buyer Check</button>
+      <button role="tab" data-view="specialist" aria-selected="false"><span class="n">02</span>Specialist Review</button>
+    </nav>
+  </header>
+
+  <main>
+    <!-- 01 BUYER -->
+    <section class="view active" id="view-buyer">
+      <div class="section-label"><span class="meta">01 / Buyer Check</span><span class="meta" id="detected"></span></div>
+      <div class="workspace">
+        <div>
+          <label class="field"><span class="meta">Advertisement text</span>
+            <textarea id="text" placeholder="ЖК Алтын Сарай, 1 корпус. Внесите бронь 300 000 тенге…"></textarea></label>
+          <div class="grid2">
+            <label class="field"><span class="meta">Listing date</span><input id="date" value="2026-11-28" /></label>
+            <label class="field"><span class="meta">District ID</span><input id="district" placeholder="D01" /></label>
+            <label class="field"><span class="meta">Price (KZT)</span><input id="price" type="number" min="0" step="100000" placeholder="0" /></label>
+            <label class="field"><span class="meta">Area (m²)</span><input id="area" type="number" min="0" step="0.5" placeholder="0" /></label>
+          </div>
+          <label class="field"><span class="meta">Registry complex ID (optional)</span><input id="complex" placeholder="SYN-ALT-1" /></label>
+          <div style="display:flex; gap:12px; align-items:center; margin-top:8px">
+            <button class="cta" id="analyze">Analyze advertisement</button>
+            <button class="ghost" id="clear">Clear</button>
+          </div>
+          <div class="toast" id="toast" role="alert"></div>
+          <div class="section-label" style="padding-bottom:0"><span class="meta">Sample presets</span><span class="meta">One click</span></div>
+          <div class="filmstrip" id="samples"></div>
+        </div>
+        <div>
+          <div class="dossier empty" id="dossier"><span>The verdict dossier appears here.</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 02 SPECIALIST -->
+    <section class="view" id="view-specialist">
+      <div class="section-label"><span class="meta">02 / Specialist Review</span><span class="meta">Validation predictions · evidence dossier</span></div>
+      <div class="metrics" id="metrics"></div>
+      <div class="toolbar">
+        <label class="search"><span class="meta">Search</span><input id="q" placeholder="listing id, complex, flag…" /></label>
+        <div><span class="meta">Risk</span><div class="chips" id="f-risk"></div></div>
+        <div><span class="meta">Match</span><div class="chips" id="f-match"></div></div>
+        <div><span class="meta">Flag</span><div class="chips" id="f-flag"></div></div>
+        <button class="ghost" id="reset">Reset</button>
+        <a class="ghost" id="export" href="#" style="text-decoration:none">Export .xlsx</a>
+      </div>
+      <div class="meta" id="matching" style="margin-bottom:14px"></div>
+      <div class="tablewrap"><table><thead id="thead"></thead><tbody id="tbody"></tbody></table></div>
+      <div class="empty-note" id="none" hidden>No listings match these filters.</div>
+    </section>
+  </main>
+
+  <div class="scrim" id="scrim"></div>
+  <aside class="panel" id="panel" aria-hidden="true">
+    <div class="panel-head"><span class="meta" id="panel-title">Evidence dossier</span><button class="ghost" id="panel-close">Close</button></div>
+    <div id="panel-body"></div>
+  </aside>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -17,7 +17,7 @@ PYTHONPATH=. PYTHON=python3 make run
 - **Pipeline & CLI (`adal/`, `src/`):** Entity matching, payment/flag detection, district price verification, five-tier risk decision rules (`red`, `yellow`, `green`, `insufficient_data`, `not_applicable`), exact evidence quotes, and bilingual (`RU` / `KK`) guidance.
 - **Datasets (`data/`):** `listings_train.jsonl` (105 rows), `listings_val.jsonl` (84 rows), `registry.csv`, `market_prices.csv`, `DATASET_REPORT.md`, `REGISTRY_TODO.md`, and `schemas/`.
 - **Models & Outputs (`models/`, `outputs/`):** `payment_classifier.pkl`, `predictions_val.jsonl`, `metrics.json`, and `METRICS.md`.
-- **Interface (`app/`):** Single Streamlit application (`app/main.py`) with Buyer View (`app/pages/buyer.py`) and Specialist View (`app/pages/specialist.py` with filtering, sorting, evidence inspection, and `.xlsx` export).
+- **Interface (`app/`):** FastAPI application (`app/main.py`) serving a JSON API and an A24-inspired editorial frontend (`app/static/`, `app/styles/theme.css`). Buyer Check (`app/pages/buyer.py`) and Specialist Review (`app/pages/specialist.py`: filtering, sorting, search, evidence dossier panel, `.xlsx` export). Run with `make run`, then open http://localhost:8000 (API docs at `/docs`).
 - **Tests (`tests/`):** Unit, schema, UI logic, and reproducibility tests via `pytest`.
 
 ## Data Provenance & Limitations

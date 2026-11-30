@@ -1,15 +1,27 @@
+"""Specialist Review logic: load predictions, filter/sort, metrics, and .xlsx export."""
 import io
 import json
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
+
 import pandas as pd
-import streamlit as st
 
-from app.components.evidence_view import render_evidence_list
-from app.components.risk_card import render_risk_summary
+from app.components.evidence_view import build_evidence_items
+from app.components.risk_card import build_risk_card
+
+PREDICTIONS_PATH = "outputs/predictions_val.jsonl"
+SORT_COLUMNS = ["risk", "flag_count", "match_confidence", "listing_id", "evidence_count"]
+EXPORT_COLS = [
+    "listing_id", "complex_id", "match_status", "match_confidence", "construction_scope",
+    "price_kind", "risk", "flags", "flag_count", "evidence_count", "advice_ru", "advice_kk",
+]
+DISPLAY_COLS = [
+    "listing_id", "complex_id", "match_status", "match_confidence", "construction_scope",
+    "price_kind", "risk", "flags", "evidence_count",
+]
 
 
-def load_predictions_df(path: str = "outputs/predictions_val.jsonl") -> pd.DataFrame:
+def load_predictions_df(path: str = PREDICTIONS_PATH) -> pd.DataFrame:
     p = Path(path)
     if not p.exists():
         return pd.DataFrame()
@@ -40,88 +52,78 @@ def load_predictions_df(path: str = "outputs/predictions_val.jsonl") -> pd.DataF
 
 
 def build_excel_bytes(df: pd.DataFrame) -> bytes:
-    export_cols = [
-        c
-        for c in [
-            "listing_id",
-            "complex_id",
-            "match_status",
-            "match_confidence",
-            "construction_scope",
-            "price_kind",
-            "risk",
-            "flags",
-            "flag_count",
-            "evidence_count",
-            "advice_ru",
-            "advice_kk",
-        ]
-        if c in df.columns
-    ]
+    export_cols = [c for c in EXPORT_COLS if c in df.columns]
     out = io.BytesIO()
     with pd.ExcelWriter(out, engine="openpyxl") as writer:
         df[export_cols].to_excel(writer, index=False, sheet_name="ADAL_Predictions")
     return out.getvalue()
 
 
-def render_specialist_page(predictions_path: str = "outputs/predictions_val.jsonl") -> None:
-    st.header("Specialist Review — Risk Monitoring & Export")
-    df = load_predictions_df(predictions_path)
+def filter_predictions(
+    df: pd.DataFrame,
+    risks: Optional[List[str]] = None,
+    matches: Optional[List[str]] = None,
+    flags: Optional[List[str]] = None,
+    query: str = "",
+    sort: str = "flag_count",
+    ascending: bool = False,
+) -> pd.DataFrame:
     if df.empty:
-        st.warning("No predictions found. Run `make predict` first.")
-        return
+        return df
+    out = df.copy()
+    if risks:
+        out = out[out["risk"].isin(risks)]
+    if matches:
+        out = out[out["match_status"].isin(matches)]
+    if flags:
+        out = out[out["flags"].apply(lambda s: any(f in [x.strip() for x in s.split(",")] for f in flags))]
+    q = (query or "").strip().lower()
+    if q:
+        hay = out["listing_id"].str.lower() + " " + out["complex_id"].str.lower() + " " + out["flags"].str.lower()
+        out = out[hay.str.contains(q, regex=False)]
+    sort = sort if sort in SORT_COLUMNS else "flag_count"
+    return out.sort_values(by=sort, ascending=ascending, kind="stable")
 
-    c1, c2, c3 = st.columns(3)
-    risk_options = sorted(df["risk"].dropna().unique().tolist())
-    match_options = sorted(df["match_status"].dropna().unique().tolist())
-    flag_options = sorted(
-        {fl.strip() for raw_flags in df["flags"].fillna("") for fl in raw_flags.split(",") if fl.strip()}
-    )
 
-    selected_risks = c1.multiselect("Filter by Risk", risk_options, default=risk_options, key="spec_risk")
-    selected_matches = c2.multiselect("Filter by Match Status", match_options, default=match_options, key="spec_match")
-    selected_flags = c3.multiselect("Filter by Flag (any match)", flag_options, default=[], key="spec_flag")
+def compute_metrics(df: pd.DataFrame) -> Dict[str, Any]:
+    total = int(len(df))
+    if total == 0:
+        return {"total": 0, "red": 0, "yellow": 0, "green": 0, "match_rate": 0.0}
+    counts = df["risk"].value_counts().to_dict()
+    matched = int((df["match_status"] == "matched").sum())
+    return {
+        "total": total,
+        "red": int(counts.get("red", 0)),
+        "yellow": int(counts.get("yellow", 0)),
+        "green": int(counts.get("green", 0)),
+        "match_rate": round(matched / total, 4),
+    }
 
-    sort_col = st.selectbox(
-        "Sort by",
-        ["risk", "flag_count", "match_confidence", "listing_id"],
-        index=1,
-        key="spec_sort",
-    )
-    ascending = st.checkbox("Ascending order", value=False, key="spec_asc")
 
-    filtered = df[df["risk"].isin(selected_risks) & df["match_status"].isin(selected_matches)].copy()
-    if selected_flags:
-        filtered = filtered[
-            filtered["flags"].apply(lambda s: any(f in [x.strip() for x in s.split(",")] for f in selected_flags))
-        ]
-    filtered = filtered.sort_values(by=sort_col, ascending=ascending)
+def facets(df: pd.DataFrame) -> Dict[str, List[str]]:
+    if df.empty:
+        return {"risks": [], "matches": [], "flags": []}
+    return {
+        "risks": sorted(df["risk"].dropna().unique().tolist()),
+        "matches": sorted(df["match_status"].dropna().unique().tolist()),
+        "flags": sorted({f.strip() for raw in df["flags"].fillna("") for f in raw.split(",") if f.strip()}),
+    }
 
-    st.metric("Matching Listings", len(filtered))
-    display_cols = [
-        "listing_id",
-        "complex_id",
-        "match_status",
-        "match_confidence",
-        "construction_scope",
-        "price_kind",
-        "risk",
-        "flags",
-        "evidence_count",
-    ]
-    st.dataframe(filtered[display_cols], use_container_width=True, hide_index=True)
 
-    excel_data = build_excel_bytes(filtered)
-    st.download_button(
-        label="Export Filtered Listings to Excel (.xlsx)",
-        data=excel_data,
-        file_name="adal_specialist_review.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        key="spec_excel_btn",
-    )
+def row_records(df: pd.DataFrame) -> List[Dict[str, Any]]:
+    cols = [c for c in DISPLAY_COLS if c in df.columns]
+    return json.loads(df[cols].to_json(orient="records", force_ascii=False))
 
-    if not filtered.empty:
-        chosen_id = st.selectbox("Inspect Listing Evidence", filtered["listing_id"].tolist(), key="spec_inspect")
-        raw_row = filtered[filtered["listing_id"] == chosen_id]["_raw"].iloc[0]
-        render_risk_summary(raw_row)
-        render_evidence_list(raw_row.get("evidence", []))
+
+def listing_dossier(df: pd.DataFrame, listing_id: str) -> Optional[Dict[str, Any]]:
+    hit = df[df["listing_id"] == listing_id]
+    if hit.empty:
+        return None
+    raw = hit["_raw"].iloc[0]
+    return {
+        "listing_id": listing_id,
+        "card": build_risk_card(raw),
+        "evidence": build_evidence_items(raw.get("evidence", [])),
+        "advice_ru": raw.get("advice_ru", ""),
+        "advice_kk": raw.get("advice_kk", ""),
+    }

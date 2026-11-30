@@ -1,0 +1,1251 @@
+From 8447a7f778d91b3ddbcb5b625a0e80bef9d6ee45 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 30 Nov 2026 12:19:04 +0000
+Subject: [PATCH] Replace Streamlit UI with FastAPI backend and A24-inspired
+ editorial frontend
+
+---
+ .gitignore                      |   3 +
+ Makefile                        |   2 +-
+ README.md                       |   2 +-
+ app/components/evidence_view.py |  56 +++++----
+ app/components/risk_card.py     |  71 +++++++----
+ app/main.py                     | 130 ++++++++++++++++++--
+ app/pages/buyer.py              | 111 ++++++++---------
+ app/pages/specialist.py         | 168 +++++++++++++-------------
+ app/static/app.js               | 204 ++++++++++++++++++++++++++++++++
+ app/static/index.html           |  92 ++++++++++++++
+ app/styles/theme.css            | 184 ++++++++++++++++++++++++++++
+ requirements.txt                |   4 +-
+ tests/test_app_ui_logic.py      |  51 ++++++++
+ 13 files changed, 881 insertions(+), 197 deletions(-)
+ create mode 100644 .gitignore
+ create mode 100644 app/static/app.js
+ create mode 100644 app/static/index.html
+ create mode 100644 app/styles/theme.css
+
+diff --git a/.gitignore b/.gitignore
+new file mode 100644
+index 0000000..75c6182
+--- /dev/null
++++ b/.gitignore
+@@ -0,0 +1,3 @@
++__pycache__/
++*.pyc
++.pytest_cache/
+diff --git a/Makefile b/Makefile
+index 6340281..912e30c 100644
+--- a/Makefile
++++ b/Makefile
+@@ -29,4 +29,4 @@ test:
+ 	$(PYTHON) -m pytest
+ 
+ run:
+-	$(PYTHON) -m streamlit run app/main.py
++	$(PYTHON) -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+diff --git a/README.md b/README.md
+index a5d2d67..92411ba 100644
+--- a/README.md
++++ b/README.md
+@@ -17,7 +17,7 @@ PYTHONPATH=. PYTHON=python3 make run
+ - **Pipeline & CLI (`adal/`, `src/`):** Entity matching, payment/flag detection, district price verification, five-tier risk decision rules (`red`, `yellow`, `green`, `insufficient_data`, `not_applicable`), exact evidence quotes, and bilingual (`RU` / `KK`) guidance.
+ - **Datasets (`data/`):** `listings_train.jsonl` (105 rows), `listings_val.jsonl` (84 rows), `registry.csv`, `market_prices.csv`, `DATASET_REPORT.md`, `REGISTRY_TODO.md`, and `schemas/`.
+ - **Models & Outputs (`models/`, `outputs/`):** `payment_classifier.pkl`, `predictions_val.jsonl`, `metrics.json`, and `METRICS.md`.
+-- **Interface (`app/`):** Single Streamlit application (`app/main.py`) with Buyer View (`app/pages/buyer.py`) and Specialist View (`app/pages/specialist.py` with filtering, sorting, evidence inspection, and `.xlsx` export).
++- **Interface (`app/`):** FastAPI application (`app/main.py`) serving a JSON API and an A24-inspired editorial frontend (`app/static/`, `app/styles/theme.css`). Buyer Check (`app/pages/buyer.py`) and Specialist Review (`app/pages/specialist.py`: filtering, sorting, search, evidence dossier panel, `.xlsx` export). Run with `make run`, then open http://localhost:8000 (API docs at `/docs`).
+ - **Tests (`tests/`):** Unit, schema, UI logic, and reproducibility tests via `pytest`.
+ 
+ ## Data Provenance & Limitations
+diff --git a/app/components/evidence_view.py b/app/components/evidence_view.py
+index 0442e6d..f076003 100644
+--- a/app/components/evidence_view.py
++++ b/app/components/evidence_view.py
+@@ -1,24 +1,40 @@
++"""Evidence view model: inline highlight segments and ordered evidence items."""
+ from typing import Any, Dict, List
+-import streamlit as st
+ 
+ 
+-def render_evidence_list(evidence: List[Dict[str, Any]], source_text: str = "") -> None:
+-    if not evidence:
+-        st.info("No supporting evidence items recorded.")
+-        return
++def build_highlight_segments(source_text: str, evidence: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
++    """Split raw ad text into segments; matched quotes carry the triggering flag.
+ 
+-    for idx, item in enumerate(evidence, start=1):
+-        flag = item.get("flag", "unknown")
+-        ev_type = item.get("type", "record")
+-        with st.expander(f"{idx}. [{flag}] — {ev_type}", expanded=(idx == 1)):
+-            if ev_type == "text" and item.get("quote"):
+-                quote = item["quote"]
+-                st.markdown(f"**Exact Quote:** `{quote}`")
+-                if source_text and quote in source_text:
+-                    highlighted = source_text.replace(
+-                        quote,
+-                        f"<mark style='background:#fef08a;padding:1px 3px;'>{quote}</mark>",
+-                        1,
+-                    )
+-                    st.markdown(highlighted, unsafe_allow_html=True)
+-            st.json(item)
++    Segments are plain text (the frontend must render them as text, never HTML).
++    """
++    spans = []
++    for item in evidence or []:
++        quote = item.get("quote")
++        if item.get("type") != "text" or not quote:
++            continue
++        start = item.get("start")
++        end = item.get("end")
++        if not (isinstance(start, int) and isinstance(end, int) and source_text[start:end] == quote):
++            start = source_text.find(quote)
++            end = start + len(quote) if start >= 0 else -1
++        if start is None or start < 0:
++            continue
++        spans.append((start, end, item.get("flag", "")))
++    spans.sort()
++
++    segments: List[Dict[str, Any]] = []
++    cursor = 0
++    for start, end, flag in spans:
++        if start < cursor:  # overlapping span: skip, already highlighted
++            continue
++        if start > cursor:
++            segments.append({"text": source_text[cursor:start], "flag": None})
++        segments.append({"text": source_text[start:end], "flag": flag})
++        cursor = end
++    if cursor < len(source_text):
++        segments.append({"text": source_text[cursor:], "flag": None})
++    return segments
++
++
++def build_evidence_items(evidence: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
++    return [{"index": i, **item} for i, item in enumerate(evidence or [], start=1)]
+diff --git a/app/components/risk_card.py b/app/components/risk_card.py
+index 1e99dd9..8ec0cd4 100644
+--- a/app/components/risk_card.py
++++ b/app/components/risk_card.py
+@@ -1,30 +1,53 @@
+-from typing import Any, Dict, List
+-import streamlit as st
++"""Risk verdict card model: pure-Python view data for the frontend (no UI framework)."""
++from typing import Any, Dict, List, Optional
++
++RISK_LABELS = {
++    "red": "RED",
++    "yellow": "YELLOW",
++    "green": "GREEN",
++    "insufficient_data": "INSUFFICIENT_DATA",
++    "not_applicable": "NOT_APPLICABLE",
++}
+ 
+ RISK_COLORS = {
+-    "red": "#d92d20",
+-    "yellow": "#dc6803",
+-    "green": "#15803d",
+-    "insufficient_data": "#475467",
+-    "not_applicable": "#0284c7",
++    "red": "#D1384A",
++    "yellow": "#E0A32E",
++    "green": "#5FA37A",
++    "insufficient_data": "#6F7F94",
++    "not_applicable": "#7C8B99",
+ }
+ 
+ 
+-def render_risk_summary(prediction: Dict[str, Any]) -> None:
++def _price_block(evidence: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
++    for item in evidence:
++        if item.get("type") == "calculation" and item.get("price_per_m2"):
++            median = item.get("median_kzt_m2")
++            ppm = item.get("price_per_m2")
++            ratio = round(float(ppm) / float(median), 3) if median else None
++            return {
++                "price_per_m2": ppm,
++                "median_kzt_m2": median,
++                "ratio_to_median": ratio,
++                "district_id": item.get("district_id"),
++                "month": item.get("month"),
++                "price_kzt": item.get("price_kzt"),
++                "area_m2": item.get("area_m2"),
++            }
++    return None
++
++
++def build_risk_card(prediction: Dict[str, Any]) -> Dict[str, Any]:
+     risk = str(prediction.get("risk", "insufficient_data")).lower()
+-    color = RISK_COLORS.get(risk, "#475467")
+-    flags: List[str] = prediction.get("flags", [])
+-    st.markdown(
+-        f"<div style='padding:12px 16px;border-left:6px solid {color};border-radius:6px;background:#f8fafc;'>"
+-        f"<strong>Risk Status:</strong> <span style='color:{color};font-weight:700;'>{risk.upper()}</span><br/>"
+-        f"<strong>Match Status:</strong> {prediction.get('match_status')} "
+-        f"(confidence: {prediction.get('match_confidence')}) | "
+-        f"<strong>Scope:</strong> {prediction.get('construction_scope')} | "
+-        f"<strong>Price Kind:</strong> {prediction.get('price_kind')}"
+-        f"</div>",
+-        unsafe_allow_html=True,
+-    )
+-    if flags:
+-        st.write("**Detected Flags:**", ", ".join(flags))
+-    else:
+-        st.write("**Detected Flags:** None")
++    evidence = prediction.get("evidence", []) or []
++    return {
++        "risk": risk,
++        "label": RISK_LABELS.get(risk, risk.upper()),
++        "color": RISK_COLORS.get(risk, RISK_COLORS["insufficient_data"]),
++        "match_status": prediction.get("match_status"),
++        "match_confidence": prediction.get("match_confidence"),
++        "complex_id": prediction.get("complex_id"),
++        "construction_scope": prediction.get("construction_scope"),
++        "price_kind": prediction.get("price_kind"),
++        "flags": list(prediction.get("flags", []) or []),
++        "price_block": _price_block(evidence),
++    }
+diff --git a/app/main.py b/app/main.py
+index 65f29cf..d6b90f0 100644
+--- a/app/main.py
++++ b/app/main.py
+@@ -1,18 +1,122 @@
+-import streamlit as st
++"""ADAL AI — FastAPI application: JSON API + editorial frontend (static layer).
+ 
+-from app.pages.buyer import render_buyer_page
+-from app.pages.specialist import render_specialist_page
++Run: uvicorn app.main:app --reload   (or `make run`)
++"""
++from pathlib import Path
++from typing import List, Optional
+ 
++from fastapi import FastAPI, HTTPException, Query
++from fastapi.responses import FileResponse, Response
++from fastapi.staticfiles import StaticFiles
++from pydantic import BaseModel, Field
+ 
+-def main() -> None:
+-    st.set_page_config(page_title="ADAL AI — Know Before You Buy", layout="wide")
+-    st.sidebar.title("ADAL AI")
+-    view = st.sidebar.radio("View", ["Buyer View", "Specialist View"], index=0)
+-    if view == "Buyer View":
+-        render_buyer_page()
+-    else:
+-        render_specialist_page()
++from app.pages.buyer import DISCLAIMER, build_buyer_response, load_sample_presets
++from app.pages.specialist import (
++    SORT_COLUMNS,
++    build_excel_bytes,
++    compute_metrics,
++    facets,
++    filter_predictions,
++    listing_dossier,
++    load_predictions_df,
++    row_records,
++)
+ 
++BASE_DIR = Path(__file__).resolve().parent
++XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+ 
+-if __name__ == "__main__":
+-    main()
++app = FastAPI(title="ADAL AI — Know Before You Buy", version="2.0.0")
++app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
++app.mount("/styles", StaticFiles(directory=BASE_DIR / "styles"), name="styles")
++
++
++class AnalyzeRequest(BaseModel):
++    text: str = Field(..., min_length=1, max_length=20000)
++    language: str = Field("Auto", pattern="^(Auto|RU|KK)$")
++    date: str = "2026-11-28"
++    price_kzt: Optional[int] = Field(None, ge=0)
++    area_m2: Optional[float] = Field(None, ge=0)
++    district_id: str = ""
++    complex_id: str = ""
++
++
++@app.get("/", include_in_schema=False)
++def index() -> FileResponse:
++    return FileResponse(BASE_DIR / "static" / "index.html")
++
++
++@app.get("/api/health")
++def health() -> dict:
++    return {"status": "ok", "disclaimer": DISCLAIMER}
++
++
++@app.get("/api/samples")
++def samples() -> dict:
++    return {"samples": load_sample_presets()}
++
++
++@app.post("/api/analyze")
++def analyze(req: AnalyzeRequest) -> dict:
++    if not req.text.strip():
++        raise HTTPException(status_code=422, detail="Listing text is empty.")
++    return build_buyer_response(
++        req.text,
++        lang_choice=req.language,
++        date_val=req.date or "2026-11-28",
++        price_val=req.price_kzt,
++        area_val=req.area_m2,
++        district_val=req.district_id,
++        complex_id_val=req.complex_id,
++    )
++
++
++def _filtered(risk, match, flag, q, sort, asc):
++    df = load_predictions_df()
++    if df.empty:
++        raise HTTPException(status_code=404, detail="No predictions found. Run `make predict` first.")
++    return df, filter_predictions(df, risk, match, flag, q, sort, asc)
++
++
++@app.get("/api/specialist")
++def specialist(
++    risk: List[str] = Query(default=[]),
++    match: List[str] = Query(default=[]),
++    flag: List[str] = Query(default=[]),
++    q: str = "",
++    sort: str = "flag_count",
++    asc: bool = False,
++) -> dict:
++    df, filtered = _filtered(risk, match, flag, q, sort, asc)
++    return {
++        "metrics": compute_metrics(df),
++        "matching": int(len(filtered)),
++        "facets": facets(df),
++        "sort_columns": SORT_COLUMNS,
++        "rows": row_records(filtered),
++    }
++
++
++@app.get("/api/specialist/export.xlsx")
++def specialist_export(
++    risk: List[str] = Query(default=[]),
++    match: List[str] = Query(default=[]),
++    flag: List[str] = Query(default=[]),
++    q: str = "",
++    sort: str = "flag_count",
++    asc: bool = False,
++) -> Response:
++    _, filtered = _filtered(risk, match, flag, q, sort, asc)
++    return Response(
++        content=build_excel_bytes(filtered),
++        media_type=XLSX_MIME,
++        headers={"Content-Disposition": 'attachment; filename="adal_specialist_review.xlsx"'},
++    )
++
++
++@app.get("/api/specialist/{listing_id}")
++def specialist_listing(listing_id: str) -> dict:
++    df = load_predictions_df()
++    dossier = listing_dossier(df, listing_id) if not df.empty else None
++    if dossier is None:
++        raise HTTPException(status_code=404, detail="Listing not found.")
++    return dossier
+diff --git a/app/pages/buyer.py b/app/pages/buyer.py
+index 99e851e..34c771e 100644
+--- a/app/pages/buyer.py
++++ b/app/pages/buyer.py
+@@ -1,13 +1,23 @@
++"""Buyer Check logic: runs the deterministic ADAL pipeline for one pasted listing."""
++import json
++from functools import lru_cache
++from pathlib import Path
+ from typing import Any, Dict, List, Optional
+-import streamlit as st
+ 
+-from app.components.evidence_view import render_evidence_list
+-from app.components.risk_card import render_risk_summary
++from app.components.evidence_view import build_evidence_items, build_highlight_segments
++from app.components.risk_card import build_risk_card
+ from src.pipeline import AdalPipeline
+ from src.preprocessing.language import detect_language
+ 
++DISCLAIMER = (
++    "Decision-support only, not legal advice; a green outcome does not guarantee safety. "
++    "Always verify official documents on gov.kz."
++)
+ 
+-@st.cache_resource
++SAMPLE_ORDER = ["red", "yellow", "green", "insufficient_data", "not_applicable"]
++
++
++@lru_cache(maxsize=1)
+ def _get_pipeline() -> AdalPipeline:
+     return AdalPipeline()
+ 
+@@ -22,7 +32,7 @@ def run_buyer_view(
+     complex_id_val: str = "",
+ ) -> Dict[str, Any]:
+     pipeline = _get_pipeline()
+-    hint = None if lang_choice == "Auto" else ("ru" if "RU" in lang_choice else "kk")
++    hint = None if lang_choice == "Auto" else ("ru" if "RU" in lang_choice.upper() else "kk")
+     detected_lang = detect_language(text, hint=hint)
+     payload: Dict[str, Any] = {
+         "listing_id": "BUYER-UI",
+@@ -42,53 +52,48 @@ def run_buyer_view(
+     return pred
+ 
+ 
+-def render_buyer_page() -> None:
+-    st.header("Buyer Check — Know Before You Buy")
+-    st.warning(
+-        "Decision-support tool only, not legal advice. A GREEN result does not guarantee a safe purchase. "
+-        "Always verify official documents on gov.kz."
+-    )
+-
+-    lang_choice = st.selectbox("Language / Тіл / Язык", ["Auto", "Russian (RU)", "Kazakh (KK)"], key="buyer_lang")
+-    text = st.text_area(
+-        "Paste apartment advertisement (RU / KK / mixed)",
+-        height=150,
+-        placeholder="Example: ЖК Алтын Сарай, 1 корпус. Внесите бронь 300 000 тенге...",
+-        key="buyer_text",
+-    )
+-
+-    c1, c2, c3, c4 = st.columns(4)
+-    date_val = c1.text_input("Listing Date (YYYY-MM-DD)", value="2026-11-28", key="buyer_date")
+-    price_val = c2.number_input("Advertised Price (KZT)", min_value=0, value=0, step=100000, key="buyer_price")
+-    area_val = c3.number_input("Area (m²)", min_value=0.0, value=0.0, step=1.0, key="buyer_area")
+-    district_val = c4.text_input("District ID (optional)", value="", placeholder="e.g. D01", key="buyer_district")
+-
+-    complex_id_val = st.text_input(
+-        "Registry Complex ID (optional, for direct registry check)",
+-        value="",
+-        placeholder="e.g. SYN-ALT-1",
+-        key="buyer_complex_id",
+-    )
+-
+-    if st.button("Analyze Advertisement", type="primary", key="buyer_analyze_btn"):
+-        pred = run_buyer_view(
+-            text=text,
+-            lang_choice=lang_choice,
+-            date_val=date_val,
+-            price_val=int(price_val) if price_val else None,
+-            area_val=float(area_val) if area_val else None,
+-            district_val=district_val,
+-            complex_id_val=complex_id_val,
+-        )
+-        st.caption(f"Detected language: `{pred['detected_language']}`")
+-        render_risk_summary(pred)
++def build_buyer_response(text: str, **kwargs: Any) -> Dict[str, Any]:
++    """Full dossier for the frontend: verdict card, highlighted text, evidence, RU/KK guidance."""
++    pred = run_buyer_view(text=text, **kwargs)
++    evidence = pred.get("evidence", []) or []
++    return {
++        "detected_language": pred["detected_language"],
++        "card": build_risk_card(pred),
++        "segments": build_highlight_segments(text, evidence),
++        "evidence": build_evidence_items(evidence),
++        "advice_ru": pred.get("advice_ru", ""),
++        "advice_kk": pred.get("advice_kk", ""),
++        "disclaimer": DISCLAIMER,
++    }
+ 
+-        st.subheader("Guidance & Questions for Seller")
+-        tab_ru, tab_kk = st.tabs(["Russian (RU)", "Kazakh (KK)"])
+-        with tab_ru:
+-            st.write(pred["advice_ru"])
+-        with tab_kk:
+-            st.write(pred["advice_kk"])
+ 
+-        st.subheader("Supporting Evidence")
+-        render_evidence_list(pred.get("evidence", []), source_text=text)
++def load_sample_presets(
++    listings_path: str = "data/listings_val.jsonl",
++    predictions_path: str = "outputs/predictions_val.jsonl",
++) -> List[Dict[str, Any]]:
++    """One one-click preset per risk tier, taken from the validation set."""
++    lp, pp = Path(listings_path), Path(predictions_path)
++    if not lp.exists() or not pp.exists():
++        return []
++    listings = [json.loads(x) for x in lp.read_text(encoding="utf-8").splitlines() if x.strip()]
++    preds = {}
++    for x in pp.read_text(encoding="utf-8").splitlines():
++        if x.strip():
++            row = json.loads(x)
++            preds[row["listing_id"]] = row
++    chosen: Dict[str, Dict[str, Any]] = {}
++    for item in listings:
++        risk = preds.get(item["listing_id"], {}).get("risk")
++        if risk and risk not in chosen:
++            chosen[risk] = {
++                "id": item["listing_id"],
++                "risk": risk,
++                "language": item.get("language"),
++                "text": item["text"],
++                "date": item.get("date"),
++                "price_kzt": item.get("price_kzt"),
++                "area_m2": item.get("area_m2"),
++                "district_id": item.get("district_id"),
++                "complex_id": item.get("matched_complex_id"),
++            }
++    return [chosen[r] for r in SAMPLE_ORDER if r in chosen]
+diff --git a/app/pages/specialist.py b/app/pages/specialist.py
+index 29b5944..8acf71f 100644
+--- a/app/pages/specialist.py
++++ b/app/pages/specialist.py
+@@ -1,15 +1,27 @@
++"""Specialist Review logic: load predictions, filter/sort, metrics, and .xlsx export."""
+ import io
+ import json
+ from pathlib import Path
+-from typing import Any, Dict, List
++from typing import Any, Dict, List, Optional
++
+ import pandas as pd
+-import streamlit as st
+ 
+-from app.components.evidence_view import render_evidence_list
+-from app.components.risk_card import render_risk_summary
++from app.components.evidence_view import build_evidence_items
++from app.components.risk_card import build_risk_card
++
++PREDICTIONS_PATH = "outputs/predictions_val.jsonl"
++SORT_COLUMNS = ["risk", "flag_count", "match_confidence", "listing_id", "evidence_count"]
++EXPORT_COLS = [
++    "listing_id", "complex_id", "match_status", "match_confidence", "construction_scope",
++    "price_kind", "risk", "flags", "flag_count", "evidence_count", "advice_ru", "advice_kk",
++]
++DISPLAY_COLS = [
++    "listing_id", "complex_id", "match_status", "match_confidence", "construction_scope",
++    "price_kind", "risk", "flags", "evidence_count",
++]
+ 
+ 
+-def load_predictions_df(path: str = "outputs/predictions_val.jsonl") -> pd.DataFrame:
++def load_predictions_df(path: str = PREDICTIONS_PATH) -> pd.DataFrame:
+     p = Path(path)
+     if not p.exists():
+         return pd.DataFrame()
+@@ -40,88 +52,78 @@ def load_predictions_df(path: str = "outputs/predictions_val.jsonl") -> pd.DataF
+ 
+ 
+ def build_excel_bytes(df: pd.DataFrame) -> bytes:
+-    export_cols = [
+-        c
+-        for c in [
+-            "listing_id",
+-            "complex_id",
+-            "match_status",
+-            "match_confidence",
+-            "construction_scope",
+-            "price_kind",
+-            "risk",
+-            "flags",
+-            "flag_count",
+-            "evidence_count",
+-            "advice_ru",
+-            "advice_kk",
+-        ]
+-        if c in df.columns
+-    ]
++    export_cols = [c for c in EXPORT_COLS if c in df.columns]
+     out = io.BytesIO()
+     with pd.ExcelWriter(out, engine="openpyxl") as writer:
+         df[export_cols].to_excel(writer, index=False, sheet_name="ADAL_Predictions")
+     return out.getvalue()
+ 
+ 
+-def render_specialist_page(predictions_path: str = "outputs/predictions_val.jsonl") -> None:
+-    st.header("Specialist Review — Risk Monitoring & Export")
+-    df = load_predictions_df(predictions_path)
++def filter_predictions(
++    df: pd.DataFrame,
++    risks: Optional[List[str]] = None,
++    matches: Optional[List[str]] = None,
++    flags: Optional[List[str]] = None,
++    query: str = "",
++    sort: str = "flag_count",
++    ascending: bool = False,
++) -> pd.DataFrame:
+     if df.empty:
+-        st.warning("No predictions found. Run `make predict` first.")
+-        return
+-
+-    c1, c2, c3 = st.columns(3)
+-    risk_options = sorted(df["risk"].dropna().unique().tolist())
+-    match_options = sorted(df["match_status"].dropna().unique().tolist())
+-    flag_options = sorted(
+-        {fl.strip() for raw_flags in df["flags"].fillna("") for fl in raw_flags.split(",") if fl.strip()}
+-    )
+-
+-    selected_risks = c1.multiselect("Filter by Risk", risk_options, default=risk_options, key="spec_risk")
+-    selected_matches = c2.multiselect("Filter by Match Status", match_options, default=match_options, key="spec_match")
+-    selected_flags = c3.multiselect("Filter by Flag (any match)", flag_options, default=[], key="spec_flag")
+-
+-    sort_col = st.selectbox(
+-        "Sort by",
+-        ["risk", "flag_count", "match_confidence", "listing_id"],
+-        index=1,
+-        key="spec_sort",
+-    )
+-    ascending = st.checkbox("Ascending order", value=False, key="spec_asc")
+-
+-    filtered = df[df["risk"].isin(selected_risks) & df["match_status"].isin(selected_matches)].copy()
+-    if selected_flags:
+-        filtered = filtered[
+-            filtered["flags"].apply(lambda s: any(f in [x.strip() for x in s.split(",")] for f in selected_flags))
+-        ]
+-    filtered = filtered.sort_values(by=sort_col, ascending=ascending)
+-
+-    st.metric("Matching Listings", len(filtered))
+-    display_cols = [
+-        "listing_id",
+-        "complex_id",
+-        "match_status",
+-        "match_confidence",
+-        "construction_scope",
+-        "price_kind",
+-        "risk",
+-        "flags",
+-        "evidence_count",
+-    ]
+-    st.dataframe(filtered[display_cols], use_container_width=True, hide_index=True)
+-
+-    excel_data = build_excel_bytes(filtered)
+-    st.download_button(
+-        label="Export Filtered Listings to Excel (.xlsx)",
+-        data=excel_data,
+-        file_name="adal_specialist_review.xlsx",
+-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+-        key="spec_excel_btn",
+-    )
+-
+-    if not filtered.empty:
+-        chosen_id = st.selectbox("Inspect Listing Evidence", filtered["listing_id"].tolist(), key="spec_inspect")
+-        raw_row = filtered[filtered["listing_id"] == chosen_id]["_raw"].iloc[0]
+-        render_risk_summary(raw_row)
+-        render_evidence_list(raw_row.get("evidence", []))
++        return df
++    out = df.copy()
++    if risks:
++        out = out[out["risk"].isin(risks)]
++    if matches:
++        out = out[out["match_status"].isin(matches)]
++    if flags:
++        out = out[out["flags"].apply(lambda s: any(f in [x.strip() for x in s.split(",")] for f in flags))]
++    q = (query or "").strip().lower()
++    if q:
++        hay = out["listing_id"].str.lower() + " " + out["complex_id"].str.lower() + " " + out["flags"].str.lower()
++        out = out[hay.str.contains(q, regex=False)]
++    sort = sort if sort in SORT_COLUMNS else "flag_count"
++    return out.sort_values(by=sort, ascending=ascending, kind="stable")
++
++
++def compute_metrics(df: pd.DataFrame) -> Dict[str, Any]:
++    total = int(len(df))
++    if total == 0:
++        return {"total": 0, "red": 0, "yellow": 0, "green": 0, "match_rate": 0.0}
++    counts = df["risk"].value_counts().to_dict()
++    matched = int((df["match_status"] == "matched").sum())
++    return {
++        "total": total,
++        "red": int(counts.get("red", 0)),
++        "yellow": int(counts.get("yellow", 0)),
++        "green": int(counts.get("green", 0)),
++        "match_rate": round(matched / total, 4),
++    }
++
++
++def facets(df: pd.DataFrame) -> Dict[str, List[str]]:
++    if df.empty:
++        return {"risks": [], "matches": [], "flags": []}
++    return {
++        "risks": sorted(df["risk"].dropna().unique().tolist()),
++        "matches": sorted(df["match_status"].dropna().unique().tolist()),
++        "flags": sorted({f.strip() for raw in df["flags"].fillna("") for f in raw.split(",") if f.strip()}),
++    }
++
++
++def row_records(df: pd.DataFrame) -> List[Dict[str, Any]]:
++    cols = [c for c in DISPLAY_COLS if c in df.columns]
++    return json.loads(df[cols].to_json(orient="records", force_ascii=False))
++
++
++def listing_dossier(df: pd.DataFrame, listing_id: str) -> Optional[Dict[str, Any]]:
++    hit = df[df["listing_id"] == listing_id]
++    if hit.empty:
++        return None
++    raw = hit["_raw"].iloc[0]
++    return {
++        "listing_id": listing_id,
++        "card": build_risk_card(raw),
++        "evidence": build_evidence_items(raw.get("evidence", [])),
++        "advice_ru": raw.get("advice_ru", ""),
++        "advice_kk": raw.get("advice_kk", ""),
++    }
+diff --git a/app/static/app.js b/app/static/app.js
+new file mode 100644
+index 0000000..e44aa18
+--- /dev/null
++++ b/app/static/app.js
+@@ -0,0 +1,204 @@
++/* ADAL AI frontend — vanilla JS, talks to the FastAPI JSON API. All dynamic text is set via textContent. */
++(() => {
++  const $ = (s, r = document) => r.querySelector(s);
++  const el = (tag, props = {}, ...kids) => {
++    const n = document.createElement(tag);
++    for (const [k, v] of Object.entries(props)) {
++      if (k === "class") n.className = v;
++      else if (k === "text") n.textContent = v;
++      else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
++      else if (v !== null && v !== undefined) n.setAttribute(k, v);
++    }
++    kids.flat().forEach((c) => c != null && n.append(c));
++    return n;
++  };
++  const RISK_COLOR = { red: "#D1384A", yellow: "#E0A32E", green: "#5FA37A", insufficient_data: "#6F7F94", not_applicable: "#7C8B99" };
++  const riskLabel = (r) => String(r || "").toUpperCase();
++  const fmt = (n) => (n == null ? "—" : Number(n).toLocaleString("en-US").replace(/,/g, " "));
++  const state = { lang: "Auto", view: "buyer", spec: { risk: new Set(), match: new Set(), flag: new Set(), q: "", sort: "flag_count", asc: false } };
++
++  async function api(path, opts) {
++    const r = await fetch(path, opts);
++    if (!r.ok) {
++      let d = r.statusText;
++      try { const j = await r.json(); d = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail); } catch (_) {}
++      throw new Error(d);
++    }
++    return r;
++  }
++
++  /* ---------- masthead ---------- */
++  $("#lang").addEventListener("click", (e) => {
++    const b = e.target.closest("button"); if (!b) return;
++    state.lang = b.dataset.v;
++    $("#lang").querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
++  });
++  $("#nav").addEventListener("click", (e) => {
++    const b = e.target.closest("button"); if (!b) return;
++    setView(b.dataset.view);
++  });
++  function setView(v) {
++    state.view = v;
++    $("#nav").querySelectorAll("button").forEach((x) => x.setAttribute("aria-selected", String(x.dataset.view === v)));
++    document.querySelectorAll(".view").forEach((s) => s.classList.toggle("active", s.id === "view-" + v));
++    if (v === "specialist") loadSpecialist();
++  }
++
++  /* ---------- verdict dossier (shared by buyer + specialist panel) ---------- */
++  function verdictCard(card) {
++    const c = card.color || RISK_COLOR[card.risk];
++    const poster = el("div", { class: "poster", style: `--c:${c}` },
++      el("span", { class: "meta", text: "Risk verdict" }),
++      el("div", { class: "stamp", text: card.label }),
++      el("div", { class: "kv" },
++        kv("Match status", card.match_status),
++        kv("Confidence", card.match_confidence),
++        kv("Scope", card.construction_scope),
++        kv("Price kind", card.price_kind),
++        card.complex_id ? kv("Registry ID", card.complex_id) : null));
++    const pb = card.price_block;
++    const price = pb
++      ? el("div", { class: "pricebox" },
++          stat("Listing ₸ / m²", fmt(pb.price_per_m2)),
++          stat(`District ${pb.district_id || ""} median`, fmt(pb.median_kzt_m2)),
++          stat("Ratio to median", pb.ratio_to_median != null ? (pb.ratio_to_median * 100).toFixed(0) + "%" : "—"))
++      : el("div", { class: "pricebox none", text: "No district price comparison — requires a full price, area, district and date." });
++    const flags = el("div", { class: "flags" },
++      card.flags.length ? card.flags.map((f) => el("span", { class: "flag", text: f })) : el("span", { class: "meta", text: "No flags triggered" }));
++    return [poster, price, flags];
++  }
++  const kv = (k, v) => el("div", {}, el("div", { class: "meta", text: k }), el("div", { class: "v", text: v == null || v === "" ? "—" : String(v) }));
++  const stat = (k, v) => el("div", {}, el("div", { class: "meta", text: k }), el("div", { class: "big", text: v }));
++
++  function guidance(ru, kk) {
++    const body = el("div", { class: "advice", text: ru });
++    const pills = el("div", { class: "pills" });
++    const tabs = { RU: ru, KK: kk };
++    Object.keys(tabs).forEach((k, i) => pills.append(el("button", { "aria-selected": String(i === 0), text: k, onclick: (e) => {
++      pills.querySelectorAll("button").forEach((b) => b.setAttribute("aria-selected", String(b === e.currentTarget)));
++      body.textContent = tabs[k];
++    } })));
++    return el("div", { class: "block" }, el("span", { class: "meta", text: "Due diligence · seller verification" }), el("div", { class: "tabs", style: "margin-top:14px" }, pills), body);
++  }
++
++  function evidenceList(items) {
++    const wrap = el("div", { class: "block" }, el("span", { class: "meta", text: "02 / Evidence & flags" }));
++    if (!items.length) { wrap.append(el("p", { class: "advice", text: "No supporting evidence items recorded." })); return wrap; }
++    items.forEach((it) => {
++      const d = el("details", { class: "ev" }, el("summary", {}, el("span", { class: "mono", text: String(it.index).padStart(2, "0") }), el("span", { class: "flag", text: it.flag || "record" }), el("span", { class: "meta", text: it.type || "" })));
++      if (it.quote) d.append(el("div", { class: "quote", text: it.quote }));
++      const { index, ...rest } = it;
++      d.append(el("pre", { text: JSON.stringify(rest, null, 2) }));
++      if (it.index === 1) d.open = true;
++      wrap.append(d);
++    });
++    return wrap;
++  }
++
++  function highlighted(segments) {
++    const p = el("p", { class: "rawtext" });
++    segments.forEach((s) => p.append(s.flag ? el("mark", { class: "hl", title: s.flag, text: s.text }) : document.createTextNode(s.text)));
++    return el("div", { class: "block" }, el("span", { class: "meta", text: "Advertisement · matched evidence highlighted" }), p);
++  }
++
++  function renderBuyer(res) {
++    const d = $("#dossier");
++    d.className = "dossier"; d.replaceChildren(...verdictCard(res.card), highlighted(res.segments), guidance(res.advice_ru, res.advice_kk), evidenceList(res.evidence));
++    $("#detected").textContent = "Detected language: " + res.detected_language;
++    d.scrollIntoView({ behavior: "smooth", block: "nearest" });
++  }
++
++  /* ---------- buyer actions ---------- */
++  async function analyze() {
++    const text = $("#text").value;
++    $("#toast").textContent = "";
++    if (!text.trim()) { $("#toast").textContent = "Paste an advertisement first."; return; }
++    const btn = $("#analyze"); btn.disabled = true; btn.textContent = "Analyzing…";
++    try {
++      const body = {
++        text, language: state.lang, date: $("#date").value, district_id: $("#district").value, complex_id: $("#complex").value,
++        price_kzt: $("#price").value ? parseInt($("#price").value, 10) : null, area_m2: $("#area").value ? parseFloat($("#area").value) : null,
++      };
++      const r = await api("/api/analyze", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
++      renderBuyer(await r.json());
++    } catch (e) { $("#toast").textContent = e.message; }
++    finally { btn.disabled = false; btn.textContent = "Analyze advertisement"; }
++  }
++  $("#analyze").addEventListener("click", analyze);
++  $("#clear").addEventListener("click", () => {
++    ["text", "price", "area", "district", "complex"].forEach((i) => ($("#" + i).value = ""));
++    $("#date").value = "2026-11-28"; $("#detected").textContent = "";
++    $("#dossier").className = "dossier empty"; $("#dossier").replaceChildren(el("span", { text: "The verdict dossier appears here." }));
++  });
++
++  async function loadSamples() {
++    try {
++      const { samples } = await (await api("/api/samples")).json();
++      const box = $("#samples");
++      samples.forEach((s) => box.append(el("button", { class: "sample", style: `--c:${RISK_COLOR[s.risk]}`, onclick: () => {
++        $("#text").value = s.text; $("#date").value = s.date || "2026-11-28"; $("#price").value = s.price_kzt || "";
++        $("#area").value = s.area_m2 || ""; $("#district").value = s.district_id || ""; $("#complex").value = s.complex_id || "";
++        analyze();
++      } }, el("span", { class: "tag", text: riskLabel(s.risk) }), el("span", { class: "snip", text: s.text }), el("span", { class: "meta", text: `${s.id} · ${s.language || ""}` }))));
++    } catch (_) {}
++  }
++
++  /* ---------- specialist ---------- */
++  const COLS = [["listing_id", "Listing"], ["complex_id", "Complex"], ["match_status", "Match"], ["match_confidence", "Conf."], ["construction_scope", "Scope"], ["price_kind", "Price kind"], ["risk", "Risk"], ["flags", "Flags"], ["evidence_count", "Ev."]];
++  const SORTABLE = new Set(["listing_id", "match_confidence", "risk", "evidence_count"]);
++
++  function specQuery(extra = "") {
++    const p = new URLSearchParams();
++    const s = state.spec;
++    s.risk.forEach((v) => p.append("risk", v)); s.match.forEach((v) => p.append("match", v)); s.flag.forEach((v) => p.append("flag", v));
++    if (s.q) p.set("q", s.q); p.set("sort", s.sort); p.set("asc", String(s.asc));
++    return p.toString();
++  }
++
++  function chips(boxId, values, set) {
++    const box = $(boxId); box.replaceChildren();
++    values.forEach((v) => box.append(el("button", { class: "chip", "aria-pressed": String(set.has(v)), text: v, onclick: () => { set.has(v) ? set.delete(v) : set.add(v); loadSpecialist(); } })));
++  }
++
++  async function loadSpecialist() {
++    try {
++      const data = await (await api("/api/specialist?" + specQuery())).json();
++      const m = data.metrics;
++      $("#metrics").replaceChildren(...[["Total listings", m.total, null], ["Red", m.red, "red"], ["Yellow", m.yellow, "yellow"], ["Green", m.green, "green"], ["Match rate", (m.match_rate * 100).toFixed(1) + "%", null]]
++        .map(([k, v, c]) => el("div", { class: "metric" }, el("span", { class: "meta", text: k }), el("div", { class: "num", text: String(v), style: c ? `color:${RISK_COLOR[c]}` : null }))));
++      chips("#f-risk", data.facets.risks, state.spec.risk); chips("#f-match", data.facets.matches, state.spec.match); chips("#f-flag", data.facets.flags, state.spec.flag);
++      $("#matching").textContent = `${data.matching} matching listings`;
++      $("#export").href = "/api/specialist/export.xlsx?" + specQuery();
++      $("#thead").replaceChildren(el("tr", {}, ...COLS.map(([k, label]) => el("th", { onclick: () => {
++        if (!SORTABLE.has(k)) return;
++        state.spec.asc = state.spec.sort === k ? !state.spec.asc : false; state.spec.sort = k; loadSpecialist();
++      } , text: label + (state.spec.sort === k ? (state.spec.asc ? " ↑" : " ↓") : "") }))));
++      $("#tbody").replaceChildren(...data.rows.map((r) => el("tr", { onclick: () => openPanel(r.listing_id) },
++        ...COLS.map(([k]) => {
++          if (k === "risk") return el("td", {}, el("span", { class: "riskdot", style: `--c:${RISK_COLOR[r.risk]}`, text: riskLabel(r.risk) }));
++          return el("td", { text: r[k] == null || r[k] === "" ? "—" : String(r[k]) });
++        }))));
++      $("#none").hidden = data.rows.length > 0;
++    } catch (e) { $("#matching").textContent = e.message; }
++  }
++  let qTimer;
++  $("#q").addEventListener("input", (e) => { clearTimeout(qTimer); qTimer = setTimeout(() => { state.spec.q = e.target.value; loadSpecialist(); }, 220); });
++  $("#reset").addEventListener("click", () => {
++    Object.assign(state.spec, { q: "", sort: "flag_count", asc: false }); ["risk", "match", "flag"].forEach((k) => state.spec[k].clear());
++    $("#q").value = ""; loadSpecialist();
++  });
++
++  async function openPanel(id) {
++    try {
++      const d = await (await api("/api/specialist/" + encodeURIComponent(id))).json();
++      $("#panel-title").textContent = "Evidence dossier · " + id;
++      $("#panel-body").replaceChildren(...verdictCard(d.card), guidance(d.advice_ru, d.advice_kk), evidenceList(d.evidence));
++      document.body.classList.add("panel-open"); $("#panel").setAttribute("aria-hidden", "false");
++    } catch (e) { $("#matching").textContent = e.message; }
++  }
++  const closePanel = () => { document.body.classList.remove("panel-open"); $("#panel").setAttribute("aria-hidden", "true"); };
++  $("#panel-close").addEventListener("click", closePanel); $("#scrim").addEventListener("click", closePanel);
++  document.addEventListener("keydown", (e) => e.key === "Escape" && closePanel());
++
++  loadSamples();
++})();
+diff --git a/app/static/index.html b/app/static/index.html
+new file mode 100644
+index 0000000..4326fd1
+--- /dev/null
++++ b/app/static/index.html
+@@ -0,0 +1,92 @@
++<!doctype html>
++<html lang="en">
++<head>
++  <meta charset="utf-8" />
++  <meta name="viewport" content="width=device-width, initial-scale=1" />
++  <title>ADAL AI — Know Before You Buy</title>
++  <link rel="preconnect" href="https://fonts.googleapis.com" />
++  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
++  <link href="https://fonts.googleapis.com/css2?family=Anton&family=Inter:wght@400;500&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
++  <link rel="stylesheet" href="/styles/theme.css" />
++</head>
++<body>
++  <div class="disclaimer" role="note">
++    <span class="dot"></span>
++    <p id="disclaimer">Decision-support only, not legal advice; a <b>green</b> outcome does not guarantee safety.</p>
++  </div>
++
++  <header class="masthead">
++    <div class="masthead-top">
++      <span class="meta">Evidence-first real-estate risk review · RU / KK</span>
++      <div class="controls">
++        <div class="pills" id="lang" role="group" aria-label="Language">
++          <button data-v="Auto" aria-pressed="true">Auto</button>
++          <button data-v="RU" aria-pressed="false">RU</button>
++          <button data-v="KK" aria-pressed="false">KK</button>
++        </div>
++      </div>
++    </div>
++    <h1 class="title">ADAL AI —<br /><em>Know before you buy</em></h1>
++    <p class="subtitle">A quiet second opinion on new-build advertisements. Paste the listing; we show what it says, what the registry says, and where they disagree.</p>
++    <nav class="nav" role="tablist" id="nav">
++      <button role="tab" data-view="buyer" aria-selected="true"><span class="n">01</span>Buyer Check</button>
++      <button role="tab" data-view="specialist" aria-selected="false"><span class="n">02</span>Specialist Review</button>
++    </nav>
++  </header>
++
++  <main>
++    <!-- 01 BUYER -->
++    <section class="view active" id="view-buyer">
++      <div class="section-label"><span class="meta">01 / Buyer Check</span><span class="meta" id="detected"></span></div>
++      <div class="workspace">
++        <div>
++          <label class="field"><span class="meta">Advertisement text</span>
++            <textarea id="text" placeholder="ЖК Алтын Сарай, 1 корпус. Внесите бронь 300 000 тенге…"></textarea></label>
++          <div class="grid2">
++            <label class="field"><span class="meta">Listing date</span><input id="date" value="2026-11-28" /></label>
++            <label class="field"><span class="meta">District ID</span><input id="district" placeholder="D01" /></label>
++            <label class="field"><span class="meta">Price (KZT)</span><input id="price" type="number" min="0" step="100000" placeholder="0" /></label>
++            <label class="field"><span class="meta">Area (m²)</span><input id="area" type="number" min="0" step="0.5" placeholder="0" /></label>
++          </div>
++          <label class="field"><span class="meta">Registry complex ID (optional)</span><input id="complex" placeholder="SYN-ALT-1" /></label>
++          <div style="display:flex; gap:12px; align-items:center; margin-top:8px">
++            <button class="cta" id="analyze">Analyze advertisement</button>
++            <button class="ghost" id="clear">Clear</button>
++          </div>
++          <div class="toast" id="toast" role="alert"></div>
++          <div class="section-label" style="padding-bottom:0"><span class="meta">Sample presets</span><span class="meta">One click</span></div>
++          <div class="filmstrip" id="samples"></div>
++        </div>
++        <div>
++          <div class="dossier empty" id="dossier"><span>The verdict dossier appears here.</span></div>
++        </div>
++      </div>
++    </section>
++
++    <!-- 02 SPECIALIST -->
++    <section class="view" id="view-specialist">
++      <div class="section-label"><span class="meta">02 / Specialist Review</span><span class="meta">Validation predictions · evidence dossier</span></div>
++      <div class="metrics" id="metrics"></div>
++      <div class="toolbar">
++        <label class="search"><span class="meta">Search</span><input id="q" placeholder="listing id, complex, flag…" /></label>
++        <div><span class="meta">Risk</span><div class="chips" id="f-risk"></div></div>
++        <div><span class="meta">Match</span><div class="chips" id="f-match"></div></div>
++        <div><span class="meta">Flag</span><div class="chips" id="f-flag"></div></div>
++        <button class="ghost" id="reset">Reset</button>
++        <a class="ghost" id="export" href="#" style="text-decoration:none">Export .xlsx</a>
++      </div>
++      <div class="meta" id="matching" style="margin-bottom:14px"></div>
++      <div class="tablewrap"><table><thead id="thead"></thead><tbody id="tbody"></tbody></table></div>
++      <div class="empty-note" id="none" hidden>No listings match these filters.</div>
++    </section>
++  </main>
++
++  <div class="scrim" id="scrim"></div>
++  <aside class="panel" id="panel" aria-hidden="true">
++    <div class="panel-head"><span class="meta" id="panel-title">Evidence dossier</span><button class="ghost" id="panel-close">Close</button></div>
++    <div id="panel-body"></div>
++  </aside>
++
++  <script src="/static/app.js"></script>
++</body>
++</html>
+diff --git a/app/styles/theme.css b/app/styles/theme.css
+new file mode 100644
+index 0000000..41f29c4
+--- /dev/null
++++ b/app/styles/theme.css
+@@ -0,0 +1,184 @@
++/* ADAL AI — A24-inspired editorial theme. Decoupled from logic: tokens first, components after. */
++:root {
++  --ink: #0B0B0C;
++  --ink-2: #131314;
++  --paper: #F3F1EC;
++  --stone: #8E8B84;
++  --hair: rgba(243, 241, 236, 0.12);
++  --hair-strong: rgba(243, 241, 236, 0.28);
++  --red: #D1384A;
++  --yellow: #E0A32E;
++  --green: #5FA37A;
++  --insufficient_data: #6F7F94;
++  --not_applicable: #7C8B99;
++  --ease: cubic-bezier(0.22, 1, 0.36, 1);
++  --display: "Anton", "Bebas Neue", "Oswald", Impact, "Arial Narrow", sans-serif;
++  --serif: "Instrument Serif", "Playfair Display", Georgia, "Times New Roman", serif;
++  --mono: "JetBrains Mono", "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
++  --sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
++}
++
++* { box-sizing: border-box; }
++html { scroll-behavior: smooth; }
++body {
++  margin: 0; background: var(--ink); color: var(--paper);
++  font-family: var(--sans); font-size: 15px; line-height: 1.6;
++  -webkit-font-smoothing: antialiased; min-height: 100vh;
++}
++/* film grain */
++body::after {
++  content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 100; opacity: .07; mix-blend-mode: screen;
++  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .9 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
++}
++::selection { background: var(--paper); color: var(--ink); }
++button { font: inherit; color: inherit; cursor: pointer; }
++.mono { font-family: var(--mono); font-size: .82em; letter-spacing: .01em; }
++.meta { color: var(--stone); font-family: var(--mono); font-size: 11px; letter-spacing: .14em; text-transform: uppercase; }
++.hair { border: 0; border-top: 1px solid var(--hair); margin: 0; }
++
++/* disclaimer bar — always visible */
++.disclaimer {
++  position: sticky; top: 0; z-index: 50; background: var(--ink-2); border-bottom: 1px solid var(--hair);
++  padding: 8px 32px; display: flex; gap: 14px; align-items: center;
++}
++.disclaimer .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--yellow); flex: none; }
++.disclaimer p { margin: 0; font-family: var(--mono); font-size: 11px; letter-spacing: .06em; color: var(--stone); }
++
++/* masthead */
++.masthead { padding: 40px 32px 0; }
++.masthead-top { display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; flex-wrap: wrap; }
++.title {
++  font-family: var(--display); font-weight: 400; text-transform: uppercase; margin: 28px 0 0;
++  font-size: clamp(48px, 10.5vw, 168px); line-height: .88; letter-spacing: -0.015em;
++}
++.title em { font-style: normal; color: var(--stone); }
++.subtitle { max-width: 520px; margin: 20px 0 0; color: var(--stone); font-family: var(--serif); font-size: 21px; line-height: 1.35; }
++.controls { display: flex; flex-direction: column; gap: 14px; align-items: flex-end; }
++.nav { display: flex; gap: 0; margin-top: 36px; border-top: 1px solid var(--hair); }
++.nav button {
++  background: none; border: 0; border-right: 1px solid var(--hair); padding: 16px 28px 16px 0; margin-right: 28px;
++  font-family: var(--mono); font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--stone);
++  transition: color .5s var(--ease);
++}
++.nav button:last-child { border-right: 0; }
++.nav button .n { opacity: .6; margin-right: 8px; }
++.nav button[aria-selected="true"] { color: var(--paper); box-shadow: inset 0 1px 0 var(--paper); }
++.nav button:hover { color: var(--paper); }
++
++/* pills */
++.pills { display: inline-flex; border: 1px solid var(--hair-strong); border-radius: 999px; padding: 3px; gap: 2px; }
++.pills button {
++  background: none; border: 0; padding: 6px 16px; border-radius: 999px; font-family: var(--mono); font-size: 11px;
++  letter-spacing: .12em; text-transform: uppercase; color: var(--stone);
++  transition: background .5s var(--ease), color .5s var(--ease);
++}
++.pills button[aria-pressed="true"], .pills button[aria-selected="true"] { background: var(--paper); color: var(--ink); }
++.pills button:hover:not([aria-pressed="true"]):not([aria-selected="true"]) { color: var(--paper); }
++
++main { padding: 0 32px 96px; }
++.view { display: none; animation: rise .9s var(--ease) both; }
++.view.active { display: block; }
++@keyframes rise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
++
++.section-label { display: flex; justify-content: space-between; padding: 36px 0 20px; }
++
++/* buyer: asymmetric split */
++.workspace { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 56px; align-items: start; }
++@media (max-width: 960px) { .workspace { grid-template-columns: 1fr; gap: 40px; } .masthead, main, .disclaimer { padding-left: 18px; padding-right: 18px; } }
++
++label.field { display: block; margin-bottom: 18px; }
++label.field > span { display: block; margin-bottom: 8px; }
++textarea, input, select {
++  width: 100%; background: transparent; color: var(--paper); border: 0; border-bottom: 1px solid var(--hair-strong);
++  padding: 10px 0; font: inherit; outline: none; transition: border-color .5s var(--ease); border-radius: 0;
++}
++textarea { min-height: 190px; resize: vertical; border: 1px solid var(--hair-strong); padding: 16px; line-height: 1.6; background: var(--ink-2); }
++textarea:focus, input:focus, select:focus { border-color: var(--paper); }
++input::placeholder, textarea::placeholder { color: rgba(142, 139, 132, .6); }
++select option { background: var(--ink); }
++.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
++
++.cta {
++  background: var(--paper); color: var(--ink); border: 0; padding: 16px 34px; font-family: var(--mono); font-size: 12px;
++  letter-spacing: .16em; text-transform: uppercase; transition: transform .6s var(--ease), background .6s var(--ease);
++}
++.cta:hover { transform: translateY(-2px); }
++.cta:disabled { opacity: .4; cursor: wait; transform: none; }
++.ghost { background: none; border: 1px solid var(--hair-strong); padding: 9px 18px; font-family: var(--mono); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--stone); transition: color .5s var(--ease), border-color .5s var(--ease); }
++.ghost:hover { color: var(--paper); border-color: var(--paper); }
++
++/* sample filmstrip */
++.filmstrip { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; margin-top: 12px; }
++.sample {
++  text-align: left; background: var(--ink-2); border: 1px solid var(--hair); padding: 14px; min-height: 132px;
++  display: flex; flex-direction: column; justify-content: space-between; gap: 10px; position: relative;
++  transition: transform .7s var(--ease), border-color .7s var(--ease), background .7s var(--ease);
++}
++.sample::before { content: ""; position: absolute; left: 0; top: 0; width: 100%; height: 2px; background: var(--c); }
++.sample:hover { transform: translateY(-5px); border-color: var(--hair-strong); background: #18181a; }
++.sample .tag { color: var(--c); font-family: var(--mono); font-size: 10px; letter-spacing: .14em; }
++.sample .snip { font-family: var(--serif); font-size: 15px; line-height: 1.3; color: var(--paper); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
++
++/* verdict dossier */
++.dossier { border: 1px solid var(--hair); background: var(--ink-2); min-height: 420px; }
++.dossier.empty { display: flex; align-items: center; justify-content: center; text-align: center; padding: 48px; color: var(--stone); font-family: var(--serif); font-size: 26px; }
++.poster { padding: 32px; border-bottom: 1px solid var(--hair); position: relative; border-left: 4px solid var(--c); }
++.stamp {
++  font-family: var(--display); text-transform: uppercase; line-height: .85; letter-spacing: -.01em;
++  font-size: clamp(54px, 8vw, 120px); color: var(--c); margin: 14px 0 22px; word-break: break-word;
++  animation: stamp .9s var(--ease) both;
++}
++@keyframes stamp { from { opacity: 0; transform: scale(1.06); } to { opacity: 1; transform: none; } }
++.kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 18px; }
++.kv .v { font-family: var(--mono); font-size: 14px; margin-top: 4px; }
++.pricebox { padding: 24px 32px; border-bottom: 1px solid var(--hair); display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
++.pricebox .big { font-family: var(--mono); font-size: 22px; margin-top: 4px; }
++.pricebox.none { color: var(--stone); display: block; font-family: var(--serif); font-size: 17px; }
++.flags { padding: 20px 32px; display: flex; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid var(--hair); }
++.flag { border: 1px solid var(--hair-strong); border-radius: 999px; padding: 4px 13px; font-family: var(--mono); font-size: 11px; letter-spacing: .06em; }
++.block { padding: 28px 32px; border-bottom: 1px solid var(--hair); }
++.block:last-child { border-bottom: 0; }
++.rawtext { font-family: var(--serif); font-size: 21px; line-height: 1.5; white-space: pre-wrap; margin: 16px 0 0; }
++mark.hl { background: rgba(224, 163, 46, .22); color: var(--paper); box-shadow: inset 0 -2px 0 var(--yellow); padding: 0 2px; transition: background .5s var(--ease); cursor: help; }
++mark.hl:hover { background: rgba(224, 163, 46, .4); }
++.tabs { margin-top: 6px; }
++.advice { margin-top: 18px; font-family: var(--serif); font-size: 19px; line-height: 1.5; white-space: pre-wrap; }
++details.ev { border-top: 1px solid var(--hair); padding: 14px 0; }
++details.ev summary { cursor: pointer; list-style: none; display: flex; gap: 14px; align-items: baseline; }
++details.ev summary::-webkit-details-marker { display: none; }
++details.ev pre { margin: 12px 0 0; font-family: var(--mono); font-size: 12px; color: var(--stone); white-space: pre-wrap; word-break: break-word; }
++.quote { font-family: var(--mono); font-size: 13px; border-left: 2px solid var(--yellow); padding-left: 12px; margin-top: 10px; }
++
++/* specialist */
++.metrics { display: grid; grid-template-columns: repeat(5, 1fr); border-top: 1px solid var(--hair); border-bottom: 1px solid var(--hair); }
++.metric { padding: 26px 24px 22px 0; border-right: 1px solid var(--hair); padding-left: 24px; }
++.metric:first-child { padding-left: 0; } .metric:last-child { border-right: 0; }
++.metric .num { font-family: var(--display); font-size: clamp(40px, 5vw, 76px); line-height: 1; margin-top: 8px; }
++@media (max-width: 800px) { .metrics { grid-template-columns: repeat(2, 1fr); } .metric { border-bottom: 1px solid var(--hair); } }
++.toolbar { display: flex; flex-wrap: wrap; gap: 14px 24px; align-items: end; padding: 28px 0; }
++.toolbar .search { flex: 1 1 240px; }
++.chips { display: flex; flex-wrap: wrap; gap: 6px; }
++.chip { background: none; border: 1px solid var(--hair-strong); border-radius: 999px; padding: 5px 13px; font-family: var(--mono); font-size: 11px; letter-spacing: .08em; color: var(--stone); transition: all .5s var(--ease); }
++.chip[aria-pressed="true"] { color: var(--ink); background: var(--paper); border-color: var(--paper); }
++.chip:hover { border-color: var(--paper); }
++.tablewrap { overflow-x: auto; border-top: 1px solid var(--hair); }
++table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 12.5px; }
++th { text-align: left; padding: 14px 14px 14px 0; color: var(--stone); font-weight: 400; font-size: 10.5px; letter-spacing: .14em; text-transform: uppercase; border-bottom: 1px solid var(--hair-strong); cursor: pointer; white-space: nowrap; user-select: none; }
++th:hover { color: var(--paper); }
++td { padding: 14px 14px 14px 0; border-bottom: 1px solid var(--hair); white-space: nowrap; }
++tbody tr { cursor: pointer; transition: background .5s var(--ease), transform .5s var(--ease); }
++tbody tr:hover { background: rgba(243, 241, 236, .04); transform: translateX(4px); }
++tbody tr.sel { background: rgba(243, 241, 236, .07); }
++.riskdot { display: inline-flex; align-items: center; gap: 8px; color: var(--c); }
++.riskdot::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
++.empty-note { padding: 40px 0; color: var(--stone); font-family: var(--serif); font-size: 22px; }
++
++/* slide-in evidence panel */
++.scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, .5); opacity: 0; pointer-events: none; transition: opacity .6s var(--ease); z-index: 60; }
++.panel { position: fixed; top: 0; right: 0; height: 100%; width: min(640px, 100%); background: var(--ink); border-left: 1px solid var(--hair-strong); transform: translateX(102%); transition: transform .8s var(--ease); z-index: 70; overflow-y: auto; }
++body.panel-open .panel { transform: none; } body.panel-open .scrim { opacity: 1; pointer-events: auto; }
++.panel-head { display: flex; justify-content: space-between; align-items: center; padding: 22px 32px; border-bottom: 1px solid var(--hair); position: sticky; top: 0; background: var(--ink); }
++.panel .poster { border-left-width: 4px; }
++
++.toast { color: var(--red); font-family: var(--mono); font-size: 12px; margin-top: 12px; min-height: 18px; }
++@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+diff --git a/requirements.txt b/requirements.txt
+index cf98f89..87e16be 100644
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -1,7 +1,7 @@
+ fastapi>=0.110.0
+-uvicorn>=0.29.0
+-streamlit>=1.35.0
++uvicorn[standard]>=0.29.0
+ pandas>=2.0.0
+ openpyxl>=3.1.0
+ scikit-learn>=1.3.0
+ pytest>=8.0.0
++httpx>=0.27.0
+diff --git a/tests/test_app_ui_logic.py b/tests/test_app_ui_logic.py
+index 694b4c6..8f54c51 100644
+--- a/tests/test_app_ui_logic.py
++++ b/tests/test_app_ui_logic.py
+@@ -20,3 +20,54 @@ def test_specialist_dataframe_and_excel_export():
+     xlsx_bytes = build_excel_bytes(df.head(5))
+     assert len(xlsx_bytes) > 0
+     assert xlsx_bytes[:2] == b"PK"
++
++
++from fastapi.testclient import TestClient
++
++from app.components.evidence_view import build_highlight_segments
++from app.main import app
++
++client = TestClient(app)
++
++
++def test_api_index_and_disclaimer():
++    r = client.get("/")
++    assert r.status_code == 200 and "ADAL AI" in r.text
++    assert "not legal advice" in client.get("/api/health").json()["disclaimer"]
++
++
++def test_api_analyze_bilingual_and_highlight():
++    text = "ЖК Алтын Сарай, 1 корпус. Внесите бронь 250 000 тенге."
++    r = client.post("/api/analyze", json={"text": text, "complex_id": "SYN-ALT-1"})
++    assert r.status_code == 200
++    body = r.json()
++    assert body["advice_ru"] and body["advice_kk"]
++    assert "early_booking" in body["card"]["flags"]
++    assert "".join(s["text"] for s in body["segments"]) == text
++    assert any(s["flag"] for s in body["segments"])
++    assert "not legal advice" in body["disclaimer"]
++
++
++def test_api_analyze_rejects_empty():
++    assert client.post("/api/analyze", json={"text": ""}).status_code == 422
++
++
++def test_api_samples_cover_all_risk_tiers():
++    risks = {s["risk"] for s in client.get("/api/samples").json()["samples"]}
++    assert risks == {"red", "yellow", "green", "insufficient_data", "not_applicable"}
++
++
++def test_api_specialist_metrics_filter_export_and_detail():
++    data = client.get("/api/specialist").json()
++    assert data["metrics"]["total"] == 84 and len(data["rows"]) == 84
++    red = client.get("/api/specialist", params={"risk": "red"}).json()
++    assert red["matching"] == data["metrics"]["red"]
++    xlsx = client.get("/api/specialist/export.xlsx", params={"risk": "red"})
++    assert xlsx.status_code == 200 and xlsx.content[:2] == b"PK"
++    lid = data["rows"][0]["listing_id"]
++    assert client.get(f"/api/specialist/{lid}").json()["card"]["label"]
++    assert client.get("/api/specialist/NOPE").status_code == 404
++
++
++def test_highlight_segments_roundtrip_without_quotes():
++    assert build_highlight_segments("plain", []) == [{"text": "plain", "flag": None}]
+-- 
+2.43.0
+

@@ -29,4 +29,4 @@ test:
 	$(PYTHON) -m pytest
 
 run:
-	$(PYTHON) -m streamlit run app/main.py
+	$(PYTHON) -m uvicorn app.main:app --host 0.0.0.0 --port 8000

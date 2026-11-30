@@ -1,13 +1,23 @@
+"""Buyer Check logic: runs the deterministic ADAL pipeline for one pasted listing."""
+import json
+from functools import lru_cache
+from pathlib import Path
 from typing import Any, Dict, List, Optional
-import streamlit as st
 
-from app.components.evidence_view import render_evidence_list
-from app.components.risk_card import render_risk_summary
+from app.components.evidence_view import build_evidence_items, build_highlight_segments
+from app.components.risk_card import build_risk_card
 from src.pipeline import AdalPipeline
 from src.preprocessing.language import detect_language
 
+DISCLAIMER = (
+    "Decision-support only, not legal advice; a green outcome does not guarantee safety. "
+    "Always verify official documents on gov.kz."
+)
 
-@st.cache_resource
+SAMPLE_ORDER = ["red", "yellow", "green", "insufficient_data", "not_applicable"]
+
+
+@lru_cache(maxsize=1)
 def _get_pipeline() -> AdalPipeline:
     return AdalPipeline()
 
@@ -22,7 +32,7 @@ def run_buyer_view(
     complex_id_val: str = "",
 ) -> Dict[str, Any]:
     pipeline = _get_pipeline()
-    hint = None if lang_choice == "Auto" else ("ru" if "RU" in lang_choice else "kk")
+    hint = None if lang_choice == "Auto" else ("ru" if "RU" in lang_choice.upper() else "kk")
     detected_lang = detect_language(text, hint=hint)
     payload: Dict[str, Any] = {
         "listing_id": "BUYER-UI",
@@ -42,53 +52,48 @@ def run_buyer_view(
     return pred
 
 
-def render_buyer_page() -> None:
-    st.header("Buyer Check — Know Before You Buy")
-    st.warning(
-        "Decision-support tool only, not legal advice. A GREEN result does not guarantee a safe purchase. "
-        "Always verify official documents on gov.kz."
-    )
+def build_buyer_response(text: str, **kwargs: Any) -> Dict[str, Any]:
+    """Full dossier for the frontend: verdict card, highlighted text, evidence, RU/KK guidance."""
+    pred = run_buyer_view(text=text, **kwargs)
+    evidence = pred.get("evidence", []) or []
+    return {
+        "detected_language": pred["detected_language"],
+        "card": build_risk_card(pred),
+        "segments": build_highlight_segments(text, evidence),
+        "evidence": build_evidence_items(evidence),
+        "advice_ru": pred.get("advice_ru", ""),
+        "advice_kk": pred.get("advice_kk", ""),
+        "disclaimer": DISCLAIMER,
+    }
 
-    lang_choice = st.selectbox("Language / Тіл / Язык", ["Auto", "Russian (RU)", "Kazakh (KK)"], key="buyer_lang")
-    text = st.text_area(
-        "Paste apartment advertisement (RU / KK / mixed)",
-        height=150,
-        placeholder="Example: ЖК Алтын Сарай, 1 корпус. Внесите бронь 300 000 тенге...",
-        key="buyer_text",
-    )
 
-    c1, c2, c3, c4 = st.columns(4)
-    date_val = c1.text_input("Listing Date (YYYY-MM-DD)", value="2026-11-28", key="buyer_date")
-    price_val = c2.number_input("Advertised Price (KZT)", min_value=0, value=0, step=100000, key="buyer_price")
-    area_val = c3.number_input("Area (m²)", min_value=0.0, value=0.0, step=1.0, key="buyer_area")
-    district_val = c4.text_input("District ID (optional)", value="", placeholder="e.g. D01", key="buyer_district")
-
-    complex_id_val = st.text_input(
-        "Registry Complex ID (optional, for direct registry check)",
-        value="",
-        placeholder="e.g. SYN-ALT-1",
-        key="buyer_complex_id",
-    )
-
-    if st.button("Analyze Advertisement", type="primary", key="buyer_analyze_btn"):
-        pred = run_buyer_view(
-            text=text,
-            lang_choice=lang_choice,
-            date_val=date_val,
-            price_val=int(price_val) if price_val else None,
-            area_val=float(area_val) if area_val else None,
-            district_val=district_val,
-            complex_id_val=complex_id_val,
-        )
-        st.caption(f"Detected language: `{pred['detected_language']}`")
-        render_risk_summary(pred)
-
-        st.subheader("Guidance & Questions for Seller")
-        tab_ru, tab_kk = st.tabs(["Russian (RU)", "Kazakh (KK)"])
-        with tab_ru:
-            st.write(pred["advice_ru"])
-        with tab_kk:
-            st.write(pred["advice_kk"])
-
-        st.subheader("Supporting Evidence")
-        render_evidence_list(pred.get("evidence", []), source_text=text)
+def load_sample_presets(
+    listings_path: str = "data/listings_val.jsonl",
+    predictions_path: str = "outputs/predictions_val.jsonl",
+) -> List[Dict[str, Any]]:
+    """One one-click preset per risk tier, taken from the validation set."""
+    lp, pp = Path(listings_path), Path(predictions_path)
+    if not lp.exists() or not pp.exists():
+        return []
+    listings = [json.loads(x) for x in lp.read_text(encoding="utf-8").splitlines() if x.strip()]
+    preds = {}
+    for x in pp.read_text(encoding="utf-8").splitlines():
+        if x.strip():
+            row = json.loads(x)
+            preds[row["listing_id"]] = row
+    chosen: Dict[str, Dict[str, Any]] = {}
+    for item in listings:
+        risk = preds.get(item["listing_id"], {}).get("risk")
+        if risk and risk not in chosen:
+            chosen[risk] = {
+                "id": item["listing_id"],
+                "risk": risk,
+                "language": item.get("language"),
+                "text": item["text"],
+                "date": item.get("date"),
+                "price_kzt": item.get("price_kzt"),
+                "area_m2": item.get("area_m2"),
+                "district_id": item.get("district_id"),
+                "complex_id": item.get("matched_complex_id"),
+            }
+    return [chosen[r] for r in SAMPLE_ORDER if r in chosen]
